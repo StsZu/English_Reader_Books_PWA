@@ -1,8 +1,9 @@
 // Port of EnglishReader/Import/TextImporter.swift: decoding, plain text and Markdown.
 import { ImportError } from '../../contracts.ts'
 import { chapterHeading, textEncodings } from '../language.ts'
-import type { RawBook, RawChapter } from '../model/book.ts'
+import type { RawBlock, RawBook, RawChapter } from '../model/book.ts'
 import { normalizeWhitespace } from '../model/segmenter.ts'
+import { BOLD, ITALIC, styleRanges } from './html.ts'
 
 const startsWith = (bytes: Uint8Array, prefix: number[]) => prefix.every((b, i) => bytes[i] === b)
 
@@ -124,8 +125,14 @@ export function parseMarkdown(text: string, fallbackTitle: string): RawBook {
   let inCodeBlock = false
   let inFrontMatter = false
   const flush = () => {
-    const joined = stripInline(current.join(' '))
-    if (joined) chapter.blocks.push({ kind: 'text', text: joined })
+    const source = current.join(' ')
+    const joined = stripInline(source)
+    if (joined) {
+      // The text stays the one of the reference; the emphasis is added only when its ranges are of that very text.
+      const styled = styledInline(source)
+      const marked = styled.text === joined && styled.marks.length > 0
+      chapter.blocks.push(marked ? { kind: 'text', text: joined, marks: styled.marks } : { kind: 'text', text: joined })
+    }
     current = []
   }
   lines.forEach((line, index) => {
@@ -185,4 +192,55 @@ export function stripInline(text: string): string {
   s = s.replace(/(?<![\w*])[*_](?!\s)(.+?)(?<!\s)[*_](?![\w*])/g, '$1')
   s = s.replaceAll('`', '')
   return normalizeWhitespace(s)
+}
+
+/**
+ * `stripInline` that keeps what it takes out as italic and bold ranges of the result (V-33): the same steps in the
+ * same order, with the style of every UTF-16 unit carried along.
+ */
+export function styledInline(source: string): { text: string; marks: NonNullable<RawBlock['marks']> } {
+  let s = source
+  s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  s = s.replace(/<[^>]+>/g, '')
+  let styles: number[] = new Array<number>(s.length).fill(0)
+  const unwrap = (pattern: RegExp, width: number, flag: number) => {
+    let text = ''
+    const next: number[] = []
+    let from = 0
+    const copy = (start: number, end: number, add: number) => {
+      text += s.slice(start, end)
+      for (let i = start; i < end; i++) next.push(styles[i] | add)
+    }
+    for (const match of s.matchAll(pattern)) {
+      copy(from, match.index, 0)
+      copy(match.index + width, match.index + match[0].length - width, flag)
+      from = match.index + match[0].length
+    }
+    copy(from, s.length, 0)
+    s = text
+    styles = next
+  }
+  unwrap(/(\*\*|__)(.+?)\1/g, 2, BOLD)
+  unwrap(/(?<![\w*])[*_](?!\s)(.+?)(?<!\s)[*_](?![\w*])/g, 1, ITALIC)
+  let text = ''
+  const kept: number[] = []
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (ch === '`' || ch === '\u00ad') continue
+    if (/\s/.test(ch)) {
+      if (text.length > 0 && !text.endsWith(' ')) {
+        text += ' '
+        kept.push(styles[i])
+      }
+      continue
+    }
+    text += ch
+    kept.push(styles[i])
+  }
+  if (text.endsWith(' ')) {
+    text = text.slice(0, -1)
+    kept.pop()
+  }
+  return { text, marks: styleRanges(text, kept) }
 }

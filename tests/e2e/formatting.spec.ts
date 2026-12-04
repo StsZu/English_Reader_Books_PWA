@@ -1,6 +1,6 @@
 // EPUB contents with levels, italic and bold, and what the import left out (specs/011-epub-formatting).
 import { expect, test } from '@playwright/test'
-import { formattedEPUB, storedEPUB } from '../fixtures/e2e/books.ts'
+import { formattedEPUB, markedMarkdown, storedEPUB } from '../fixtures/e2e/books.ts'
 
 test.beforeEach(async ({ page }) => {
   await page.route('https://api.openai.com/**', (route) => route.abort())
@@ -54,4 +54,16 @@ test('EPUB без пропусків відкривається одразу, б
   await page.getByTestId('contentsButton').click()
   await expect(page.getByTestId('chapter-1')).toHaveText('Chapter 2')
   await expect(page.getByTestId('contents-0')).toHaveCount(0)
+})
+
+test('Markdown: курсив і жирний показуються в тексті (V-33)', async ({ page }) => {
+  await page.goto('./?reset')
+  await page.getByTestId('importInput').setInputFiles(markedMarkdown())
+  await expect(page.getByTestId('readerScroll')).toBeVisible()
+  const first = page.locator('[data-p="0"] [data-s="0"]')
+  await expect(first).toHaveText('It was very cold that day.')
+  await expect(first.locator('.w', { hasText: 'very' })).toHaveCSS('font-style', 'italic')
+  await expect(first.locator('.w', { hasText: 'cold' })).toHaveCSS('font-style', 'normal')
+  const bold = page.locator('[data-p="0"] [data-s="1"] .w', { hasText: 'never' })
+  expect(Number(await bold.evaluate((el) => getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(600)
 })

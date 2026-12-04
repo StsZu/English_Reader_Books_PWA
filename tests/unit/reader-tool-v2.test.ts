@@ -122,6 +122,38 @@ describe(`protocol 2: sentences (${sourceLanguage})`, () => {
   })
 })
 
+// specs/016-polenuk-audit, P05 and P04: what the converter knows of the source reaches the package.
+describe(`protocol 2: author, source format and emphasis (${sourceLanguage})`, () => {
+  it('the author and the format of the plan and the italic of a Markdown text are in the package', () => {
+    const [first, ...rest] = preparedChapters[0].sentences
+    writeFileSync(at('m1.md'), `*${first}* ${rest.join(' ')}\n\n${preparedChapters[1].sentences.join(' ')}\n`)
+    writeFileSync(at('plan-md.json'), JSON.stringify({ language: sourceLanguage, title: 'Synthetic', author: 'Jane Roe', format: 'epub', tracks: [
+      track(0, { text: 'm1.md', title: 'Part 1' }), track(1, { text: 't2.txt', title: 'Part 2' }),
+    ] }))
+    expect(call('sentences', '--plan', at('plan-md.json'), '--out', at('sm.json'))).toMatchObject({ ok: true, sentences: 6, timed: 6 })
+    const plain = JSON.parse(readFileSync(at('s.json'), 'utf8'))
+    const file = JSON.parse(readFileSync(at('sm.json'), 'utf8'))
+    expect(file.book).toMatchObject({ author: 'Jane Roe', format: 'epub' })
+    expect(file.edition).toBe(plain.edition)                                   // the emphasis changes no sentence
+    expect(file.book.chapters[0].paragraphs[0].marks).toEqual([{ sentence: 0, start: 0, end: first.length, style: 'italic' }])
+    writeFileSync(at('ukm.json'), JSON.stringify(file.sentences.map((s: Answer) => ({ id: s.id, text: 'Переклад' }))))
+    expect(call('build-sentences', '--sentences', at('sm.json'), '--translations', at('ukm.json'), '--out', at('marked.reader.json'))).toMatchObject({ ok: true })
+    const pkg = JSON.parse(readFileSync(at('marked.reader.json'), 'utf8'))
+    expect(pkg.book).toMatchObject({ title: 'Synthetic', author: 'Jane Roe', format: 'epub' })
+    expect(pkg.book.chapters[0].paragraphs[0].marks).toHaveLength(1)
+    expect(call('validate', '--package', at('marked.reader.json'))).toMatchObject({ valid: true })
+  })
+
+  it('a plan without them keeps the old values; an unknown format or an author that is not text is refused', () => {
+    expect(JSON.parse(readFileSync(at('s.json'), 'utf8')).book).toMatchObject({ author: '', format: 'txt' })
+    const plan = JSON.parse(readFileSync(at('plan.json'), 'utf8'))
+    writeFileSync(at('plan-pdf.json'), JSON.stringify({ ...plan, format: 'pdf' }))
+    expect(call('sentences', '--plan', at('plan-pdf.json'), '--out', at('x.json')).error).toContain('формат джерела')
+    writeFileSync(at('plan-author.json'), JSON.stringify({ ...plan, author: 7 }))
+    expect(call('sentences', '--plan', at('plan-author.json'), '--out', at('x.json')).error).toContain('автор')
+  })
+})
+
 describe('protocol 2: long texts are aligned in windows', () => {
   it('a text 3 times over the limit of one table loses and repeats no word', () => {
     const vocab = 'one two three four five six seven eight nine ten'.split(' ')

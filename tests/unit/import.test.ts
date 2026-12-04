@@ -8,7 +8,7 @@ import { htmlBlocks, htmlDocument } from '../../src/core/import/html.ts'
 import { makeBook } from '../../src/core/model/segmenter.ts'
 import { skippedSummary } from '../../src/ui/library/LibraryScreen.tsx'
 import { formatForExtension, importBook, importFile, maxFileSize } from '../../src/core/import/importer.ts'
-import { decodeText, parseMarkdown, parsePlainText } from '../../src/core/import/text.ts'
+import { decodeText, parseMarkdown, parsePlainText, stripInline, styledInline } from '../../src/core/import/text.ts'
 import { ZipArchive, ZipError, decodeMarkup } from '../../src/core/import/zip.ts'
 import { sourceLanguage } from '../../src/core/language.ts'
 import { demoBook } from '../fixtures/language.ts'
@@ -109,6 +109,65 @@ code()
     expect(raw.chapters[0].blocks.filter((b) => b.kind === 'text').map((b) => b.text))
       .toEqual(['Some bold and italic text with a link.', 'item one', 'item two'])
     expect(raw.chapters[1].blocks.at(-1)?.text).toBe('Quoted words.')
+  })
+
+  // V-33 (specs/016-polenuk-audit, P04): the text is the one of the reference, the emphasis comes as ranges.
+  it('Markdown: курсив і жирний стають позначками, текст не змінюється', async () => {
+    const md = '# B\n\nSome **bold** and *italic* text.\n\nIt was *very* cold. She said __no__ and _left at once_.\n\n'
+      + 'A ***loud*** cry.\n\n## A *quiet* place\n\nPlain words only.\n'
+    const blocks = parseMarkdown(md, 'f').chapters.flatMap((c) => c.blocks)
+    expect(blocks[0]).toEqual({ kind: 'text', text: 'Some bold and italic text.', marks: [
+      { start: 14, end: 20, style: 'italic' }, { start: 5, end: 9, style: 'bold' }] })
+    expect(blocks[2]).toEqual({ kind: 'text', text: 'A loud cry.', marks: [
+      { start: 2, end: 6, style: 'italic' }, { start: 2, end: 6, style: 'bold' }] })
+    expect(blocks[3]).toEqual({ kind: 'heading', text: 'A quiet place' })
+    expect(blocks[4]).toEqual({ kind: 'text', text: 'Plain words only.' })
+
+    const book = await importBook(new TextEncoder().encode(md), 'md', 'f')
+    const second = book.chapters[0].paragraphs[1]
+    expect(second.sentences).toEqual(['It was very cold.', 'She said no and left at once.'])
+    expect(second.marks).toEqual([
+      { sentence: 0, start: 7, end: 11, style: 'italic' },
+      { sentence: 1, start: 16, end: 28, style: 'italic' },
+      { sentence: 1, start: 9, end: 11, style: 'bold' },
+    ])
+    expect(book.chapters.flatMap((c) => c.paragraphs).filter((p) => p.kind === 'heading').every((p) => !p.marks)).toBe(true)
+  })
+
+  // K-07: a prepared book is tied to its text by the hash of the sentences, so the text must stay what it was.
+  it('Markdown: текст абзацу дослівно той, що без позначок', () => {
+    const lines = [
+      'snake_case_name and 2*3*4 stay, as do * lone * stars',
+      'An *open star, a **half* bold and __mixed** ends',
+      'A [*linked* word](https://x.y) and ![*pic*](a.png) and <b>*tagged*</b> text',
+      'Code `*star*` and `plain`, wide   gaps,\u00a0a hard space and a soft\u00adhyphen',
+      '*Whole line.* **Two** *in* a _row_; ***all*** *a* b *c*',
+      '  _spaces around_  ', '**', '*', '_ _', '*a*b*', '**a** **b**', '****', '*** x ***',
+    ]
+    for (const line of lines) {
+      const styled = styledInline(line)
+      expect(styled.text, line).toBe(stripInline(line))
+      for (const mark of styled.marks) {
+        expect(mark.start >= 0 && mark.start < mark.end && mark.end <= styled.text.length, line).toBe(true)
+        expect(styled.text.slice(mark.start, mark.end), line).toBe(styled.text.slice(mark.start, mark.end).trim())
+      }
+    }
+    // 20 000 lines of the signs that matter, from a fixed seed.
+    const signs = ['*', '*', '_', '**', '__', '`', ' ', ' ', 'a', 'b', 'é', '\u00a0', '\u00ad', '[', ']', '(', ')', '<', '>', '!', '.', '\ud83d\ude00']
+    let seed = 20261204
+    const random = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+    for (let i = 0; i < 20_000; i++) {
+      const line = Array.from({ length: 1 + random(24) }, () => signs[random(signs.length)]).join('')
+      const styled = styledInline(line)
+      if (styled.text !== stripInline(line)) expect(styled.text, JSON.stringify(line)).toBe(stripInline(line))
+      for (const mark of styled.marks) {
+        if (!(mark.start >= 0 && mark.start < mark.end && mark.end <= styled.text.length)) expect.fail(JSON.stringify(line))
+      }
+    }
+    expect(styledInline(lines[2]).marks).toEqual([{ start: 2, end: 8, style: 'italic' }, { start: 22, end: 28, style: 'italic' }])
+    expect(parseMarkdown('snake_case_name and 2*3*4\n', 'f').chapters[0].blocks[0].marks).toBeUndefined()
+    const joined = parseMarkdown('The *first\nand second* lines.\n', 'f').chapters[0].blocks[0]
+    expect(joined).toEqual({ kind: 'text', text: 'The first and second lines.', marks: [{ start: 4, end: 20, style: 'italic' }] })
   })
 
   // ImportTests.testBundledDemoBookImports

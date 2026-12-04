@@ -27,5 +27,9 @@ export const garbageEPUB = (): FilePayload => file('Garbage.epub', 'application/
 
 export const pdfFile = (): FilePayload => file('Paper.pdf', 'application/pdf', '%PDF-1.4\n%fake\n')
 
+/** Markdown with italic and bold (V-33). */
+export const markedMarkdown = (): FilePayload =>
+  file('Marked.md', 'text/markdown', '# Marked\n\nIt was *very* cold that day. She would **never** go back.\n')
+
 export const plainText = (): FilePayload =>
   file('Notes.txt', 'text/plain', 'CHAPTER I\n\nIt was a bright cold day in April. The clocks were striking.\n\nSecond paragraph here.\n')

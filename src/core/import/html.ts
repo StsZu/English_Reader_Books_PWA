@@ -25,8 +25,28 @@ export interface HTMLDocument {
 }
 
 type Style = 0 | 1 | 2 | 3
-const ITALIC = 1
-const BOLD = 2
+export const ITALIC = 1
+export const BOLD = 2
+
+/** Italic and bold ranges of a text from the style of each of its UTF-16 units; a range has no space at its ends. */
+export function styleRanges(text: string, styles: number[]): NonNullable<RawBlock['marks']> {
+  const marks: NonNullable<RawBlock['marks']> = []
+  for (const [flag, style] of [[ITALIC, 'italic'], [BOLD, 'bold']] as const) {
+    let start = -1
+    for (let i = 0; i <= text.length; i++) {
+      const on = i < text.length && (styles[i] & flag) !== 0
+      if (on && start < 0) start = i
+      if (!on && start >= 0) {
+        let end = i
+        while (end > start && text[end - 1] === ' ') end--
+        while (start < end && text[start] === ' ') start++
+        if (end > start) marks.push({ start, end, style })
+        start = -1
+      }
+    }
+  }
+  return marks
+}
 
 /**
  * The text of a block with the same normalization as normalizeWhitespace, and its italic and bold ranges.
@@ -53,22 +73,7 @@ function styledText(pieces: { text: string; style: Style }[]): { text: string; m
     text = text.slice(0, -1)
     styles.pop()
   }
-  const marks: NonNullable<RawBlock['marks']> = []
-  for (const [flag, style] of [[ITALIC, 'italic'], [BOLD, 'bold']] as const) {
-    let start = -1
-    for (let i = 0; i <= text.length; i++) {
-      const on = i < text.length && (styles[i] & flag) !== 0
-      if (on && start < 0) start = i
-      if (!on && start >= 0) {
-        let end = i
-        while (end > start && text[end - 1] === ' ') end--
-        while (start < end && text[start] === ' ') start++
-        if (end > start) marks.push({ start, end, style })
-        start = -1
-      }
-    }
-  }
-  return { text, marks }
+  return { text, marks: styleRanges(text, styles) }
 }
 
 export function htmlBlocks(html: string): RawBlock[] {

@@ -34,6 +34,8 @@ export interface PlanV2 {
   language: string
   title?: string
   author?: string
+  /** What the text was made from, when it is not the file given here (an EPUB the converter turned into Markdown). */
+  format?: 'epub' | 'txt' | 'md'
   /** One book text for all tracks (EPUB/TXT/MD) with `chapters` per track; or `text` per track. */
   text?: string
   tracks: TrackPlanV2[]
@@ -114,6 +116,10 @@ export function readPlanV2(path: string): PlanV2 {
   }
   if (!plan || !Array.isArray(plan.tracks) || plan.tracks.length === 0) throw new BuildError('План має містити доріжки.')
   if (plan.language !== sourceLanguage) throw new BuildError(`План для мови «${String(plan.language)}», а інструмент — для «${sourceLanguage}».`)
+  if (plan.author !== undefined && typeof plan.author !== 'string') throw new BuildError('План: автор має бути текстом.')
+  if (plan.format !== undefined && !['epub', 'txt', 'md'].includes(plan.format)) {
+    throw new BuildError(`План: невідомий формат джерела «${String(plan.format)}» (epub, txt або md).`)
+  }
   const base = dirname(path)
   const ids = new Set<string>()
   const names = new Set<string>()
@@ -140,12 +146,12 @@ export async function makeSentences(plan: PlanV2): Promise<SentencesFile> {
   const parts: Array<{ track: TrackPlanV2; chapters: Chapter[] }> = []
   let title = plan.title ?? ''
   let author = plan.author ?? ''
-  let format: 'epub' | 'txt' | 'md' = 'txt'
+  let format: 'epub' | 'txt' | 'md' = plan.format ?? 'txt'
   if (plan.text) {
     const book = await readText(plan.text, basename(plan.text, extname(plan.text)))
     title ||= book.title
     author ||= book.author
-    format = book.format
+    format = plan.format ?? book.format
     let last = 0
     for (const [i, track] of plan.tracks.entries()) {
       const wanted = track.chapters ?? (plan.tracks.length === 1 ? book.chapters.map((_, c) => c + 1) : [])
