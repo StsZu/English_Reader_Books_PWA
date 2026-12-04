@@ -127,6 +127,64 @@ export const sameParagraph = (a: ParagraphRef | null | undefined, b: ParagraphRe
 export const sameSentence = (a: SentenceRef | null | undefined, b: SentenceRef | null | undefined): boolean =>
   !!a && !!b && sameParagraph(a.paragraph, b.paragraph) && a.sentence === b.sentence
 
+const isIndex = (value: unknown, count: number): value is number =>
+  Number.isInteger(value) && (value as number) >= 0 && (value as number) < count
+
+/** Italic or bold as it must be written: a range inside one of the paragraph's sentences (specs/016-polenuk-audit, FR-03). */
+export function isTextMark(mark: unknown, sentences: string[]): mark is TextMark {
+  const m = mark as Partial<TextMark> | null
+  return !!m && typeof m === 'object' && isIndex(m.sentence, sentences.length)
+    && Number.isInteger(m.start) && Number.isInteger(m.end) && m.start! >= 0 && m.start! < m.end! && m.end! <= sentences[m.sentence].length
+    && (m.style === 'italic' || m.style === 'bold')
+}
+
+/** An entry of the book's own contents as it must be written: a title pointing at a paragraph that exists (FR-03). */
+export function isContentsEntry(entry: unknown, chapters: Chapter[]): entry is ContentsEntry {
+  const e = entry as Partial<ContentsEntry> | null
+  return !!e && typeof e === 'object' && typeof e.title === 'string' && e.title !== '' && Number.isInteger(e.level) && e.level! >= 0
+    && isIndex(e.chapter, chapters.length) && isIndex(e.paragraph, chapters[e.chapter].paragraphs.length)
+}
+
+/**
+ * The book as the reader shows it (specs/016-polenuk-audit, K-05): italic, bold and contents written wrongly are left
+ * out, so a book stored before they were checked on import still opens. The stored record is not changed; a book with
+ * nothing to leave out is returned as it is.
+ */
+export function displayable(book: Book): Book {
+  let changed = false
+  const chapters = book.chapters.map((chapter) => {
+    let touched = false
+    const paragraphs = chapter.paragraphs.map((paragraph) => {
+      if (paragraph.marks === undefined) return paragraph
+      const all: unknown[] = Array.isArray(paragraph.marks) ? paragraph.marks : []
+      const marks = all.filter((mark): mark is TextMark => isTextMark(mark, paragraph.sentences))
+      if (Array.isArray(paragraph.marks) && marks.length === all.length) return paragraph
+      touched = true
+      const next: Paragraph = { ...paragraph }
+      if (marks.length) next.marks = marks
+      else delete next.marks
+      return next
+    })
+    if (!touched) return chapter
+    changed = true
+    return { ...chapter, paragraphs }
+  })
+  let contents = book.contents
+  if (contents !== undefined) {
+    const all: unknown[] = Array.isArray(contents) ? contents : []
+    const kept = all.filter((entry): entry is ContentsEntry => isContentsEntry(entry, book.chapters))
+    if (!Array.isArray(contents) || kept.length !== all.length) {
+      changed = true
+      contents = kept.length ? kept : undefined
+    }
+  }
+  if (!changed) return book
+  const next: Book = { ...book, chapters }
+  if (contents) next.contents = contents
+  else delete next.contents
+  return next
+}
+
 export function summarize(book: Book): BookSummary {
   return {
     id: book.id,

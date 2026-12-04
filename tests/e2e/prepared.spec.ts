@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { databaseName, sourceLanguage } from '../../src/core/language.ts'
 import { demoBook, preparedText } from '../fixtures/language.ts'
-import { packageFiles, polenuk } from '../fixtures/e2e/prepared-book.ts'
+import { packageFiles, polenuk, secondChapter } from '../fixtures/e2e/prepared-book.ts'
 import { zipArchive } from '../fixtures/zip-writer.ts'
 
 const sentence = (page: Page, paragraph: number, s: number) => page.locator(`[data-p="${paragraph}"] .s[data-s="${s}"]`)
@@ -246,4 +246,119 @@ test('аудіо на паузі не перетягує екран до сво�
   // Playing again, the reader follows the audio.
   await page.getByTestId('audioPlay').click()
   await expect(sentence(page, 0, 0)).toBeInViewport({ timeout: 5_000 })
+})
+
+test('аудіо переходить у наступний розділ: розділ перемикається, почуте речення підсвічене, його переклад видно (016, A-01)', async ({ page }) => {
+  await page.route('https://api.openai.com/**', (route) => route.abort())
+  await page.goto('./?reset')
+  await page.getByTestId('importPreparedInput').setInputFiles(await packageFiles({ twoChapters: true }))
+  await expect(page.getByTestId('audioBar')).toBeVisible()
+  await page.getByTestId('audioForward').click()
+  await page.getByTestId('audioPlay').click()
+  await expect(sentence(page, 0, 0)).toHaveClass(/active/, { timeout: 5_000 })
+  await page.getByTestId('audioPause').click()
+
+  // To the last sentence of the first chapter (20–23 s) and on by itself: the second chapter is heard from 24 s.
+  for (let i = 0; i < 3; i++) await page.getByTestId('audioForward').click()
+  await expect(sentence(page, 1, 0)).toHaveClass(/active/)
+  await page.getByTestId('audioPlay').click()
+  await expect(page.locator('.navbar-title')).toContainText(secondChapter.title, { timeout: 10_000 })
+  await expect(sentence(page, 0, 0)).toHaveClass(/active/)
+  await expect(page.getByTestId('translation-1-0-0')).toHaveText(secondChapter.translation)
+  await page.getByTestId('audioPause').click()
+
+  // Paused, seeking back and forward over the chapter boundary shows the translation as well.
+  for (let i = 0; i < 2; i++) await page.getByTestId('audioBack').click()
+  await expect(page.locator('.navbar-title')).toContainText(preparedText.heading)
+  await expect(page.getByTestId('translation-0-0-1')).toHaveText('Друге речення.')
+  for (let i = 0; i < 2; i++) await page.getByTestId('audioForward').click()
+  await expect(page.locator('.navbar-title')).toContainText(secondChapter.title)
+  await expect(page.getByTestId('translation-1-0-0')).toHaveText(secondChapter.translation)
+
+  // A chapter chosen in the contents hides the translation, as before.
+  await page.getByTestId('contentsButton').click()
+  await page.getByTestId('chapter-0').click()
+  await expect(page.locator('.navbar-title')).toContainText(preparedText.heading)
+  await expect(page.getByTestId('translation-1-0-0')).toHaveCount(0)
+  await expect(page.locator('.s.active')).toHaveCount(0)
+})
+
+
+/** Rewrites the stored record of the book in place, as a book stored before its optional fields were checked on import. */
+const patchStoredBook = (page: Page, title: string, change: 'optional' | 'sentence') => page.evaluate(async ([name, title, change]) => {
+  const ask = <T>(r: IDBRequest<T>) => new Promise<T>((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) })
+  const d = await ask(indexedDB.open(name))
+  const store = d.transaction('books', 'readwrite').objectStore('books')
+  for (const key of await ask(store.getAllKeys())) {
+    const book = await ask(store.get(key))
+    if (book.title !== title) continue
+    if (change === 'optional') {
+      book.chapters[0].paragraphs[0].marks = 'italic'
+      book.chapters[0].paragraphs[1].marks = [{ sentence: 5, start: 0, end: 2, style: 'italic' }, { sentence: 0, start: 0, end: 5, style: 'bold' }]
+      book.contents = [{ title: 'Nowhere', level: 0, chapter: 7, paragraph: 0 }, { title: 'Real part', level: 0, chapter: 1, paragraph: 0 }]
+    } else {
+      book.chapters[0].paragraphs[0].sentences = 7
+    }
+    await ask(store.put(book, key))
+  }
+  d.close()
+}, [databaseName, title, change] as const)
+
+const storedBook = (page: Page, title: string) => page.evaluate(async ([name, title]) => {
+  const ask = <T>(r: IDBRequest<T>) => new Promise<T>((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) })
+  const d = await ask(indexedDB.open(name))
+  const all = await ask(d.transaction('books').objectStore('books').getAll())
+  d.close()
+  return all.find((b) => b.title === title)
+}, [databaseName, title] as const)
+
+test('збережена книжка з неправильно записаними курсивом і змістом відкривається без них; запис у базі не змінюється (016, A-02, V-32)', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(String(error)))
+  await page.route('https://api.openai.com/**', (route) => route.abort())
+  await page.goto('./?reset')
+  await page.getByTestId('importPreparedInput').setInputFiles(await packageFiles({ twoChapters: true }))
+  await expect(page.getByTestId('readerScroll')).toBeVisible()
+  await page.getByTestId('backButton').click()
+  await patchStoredBook(page, preparedText.title, 'optional')
+  await page.goto('./')
+
+  await page.getByTestId(`book-${preparedText.title}`).click()
+  await expect(page.getByTestId('readerScroll')).toBeVisible()
+  await expect(sentence(page, 0, 0)).toContainText(preparedText.sentences[0].replace(/[.!?]$/, ''))
+  // The one valid range is shown, the wrong ones are not.
+  await expect(page.locator('[data-p="1"] .w.strong')).not.toHaveCount(0)
+  await expect(page.locator('[data-p="0"] .w.em, [data-p="1"] .w.em')).toHaveCount(0)
+  // The one valid entry of the contents works, the entry pointing nowhere is not offered.
+  await page.getByTestId('contentsButton').click()
+  await expect(page.getByTestId('contents-0')).toHaveText('Real part')
+  await expect(page.getByTestId('contents-1')).toHaveCount(0)
+  await page.getByTestId('contents-0').click()
+  await expect(page.locator('.navbar-title')).toContainText(secondChapter.title)
+
+  const stored = await storedBook(page, preparedText.title)
+  expect(stored.chapters[0].paragraphs[0].marks).toBe('italic')
+  expect(stored.contents).toHaveLength(2)
+  expect(errors).toEqual([])
+})
+
+test('помилка показу книжки: екран «Не вдалося відкрити книжку» з виходом у бібліотеку, не порожня сторінка (016, V-32)', async ({ page }) => {
+  await page.goto('./?reset')
+  await page.getByTestId('importPreparedInput').setInputFiles(await packageFiles())
+  await expect(page.getByTestId('readerScroll')).toBeVisible()
+  await page.getByTestId('backButton').click()
+  await patchStoredBook(page, preparedText.title, 'sentence')
+  await page.goto('./')
+
+  await page.getByTestId(`book-${preparedText.title}`).click()
+  const failure = page.getByTestId('readerFailure')
+  await expect(failure).toBeVisible()
+  await expect(failure).toContainText('Не вдалося відкрити книжку')
+  await expect(failure).toContainText('Книжку не вдалося показати.')
+  await expect(failure).toContainText('Дані не видалено.')
+  await page.getByTestId('readerFailureRetry').click()
+  await expect(failure).toBeVisible()
+  await page.getByTestId('readerFailureLibrary').click()
+  await expect(page.getByRole('heading', { name: 'Мої книжки' })).toBeVisible()
+  await expect(page.getByTestId(`book-${preparedText.title}`)).toBeVisible()
 })

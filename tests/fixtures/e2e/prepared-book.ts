@@ -35,8 +35,19 @@ const chapters: Chapter[] = [{
 }]
 
 /** Another book of the same shape (a control book in the library): its own title, translations and audio bytes.
- *  `long`: the first chapter goes on for 40 more paragraphs, the last of them «Marker paragraph.», and a second chapter follows. */
-export interface BookVariant { title?: string; translations?: Record<string, string[]>; fill?: number; long?: boolean }
+ *  `long`: the first chapter goes on for 40 more paragraphs, the last of them «Marker paragraph.», and a second chapter follows.
+ *  `twoChapters`: a second chapter heard from 24 s (the first one ends at 23 s), with its own translation.
+ *  `mutate`: any change of the finished package (fields the validator must refuse, or accept). */
+export interface BookVariant {
+  title?: string; translations?: Record<string, string[]>; fill?: number; long?: boolean; twoChapters?: boolean
+  mutate?: (pkg: ReaderPackage) => void
+}
+
+export const secondChapter = { title: 'Two', sentence: 'Second chapter.', translation: 'Другий розділ.' }
+
+function twoChapters(): Chapter[] {
+  return [chapters[0], { title: secondChapter.title, paragraphs: [{ kind: 'text', sentences: [secondChapter.sentence] }] }]
+}
 
 function longChapters(): Chapter[] {
   const filler = Array.from({ length: 40 }, (_, i) => ({ kind: 'text' as const, sentences: [i === 39 ? 'Marker paragraph.' : `Filler ${i + 1}.`] }))
@@ -50,7 +61,7 @@ const TRANSLATIONS = { '0-0': ['Перше речення.', 'Друге реч�
 
 export async function packageFiles(variant: BookVariant = {}) {
   const audio = wav(30, variant.fill)
-  const bookChapters = variant.long ? longChapters() : chapters
+  const bookChapters = variant.long ? longChapters() : variant.twoChapters ? twoChapters() : chapters
   const pkg: ReaderPackage = {
     format: PACKAGE_FORMAT,
     version: PACKAGE_VERSION,
@@ -59,11 +70,15 @@ export async function packageFiles(variant: BookVariant = {}) {
     language: sourceLanguage,
     translationLanguage: 'uk',
     book: { title: variant.title ?? preparedText.title, author: 'Test', format: 'txt', chapters: bookChapters },
-    translations: variant.translations ?? (variant.long ? longTranslations(bookChapters) : TRANSLATIONS),
+    translations: variant.translations ?? (variant.long ? longTranslations(bookChapters)
+      : variant.twoChapters ? { ...TRANSLATIONS, '1-0': [secondChapter.translation] } : TRANSLATIONS),
     tracks: [{ id: 't1', name: 'synthetic.wav', size: audio.length, sha256: createHash('sha256').update(audio).digest('hex') }],
     // 0–3 s: an introduction without text; the second paragraph from 20 s.
-    sync: { '0-0': [['t1', 3, 10], ['t1', 10.2, 18]], '0-1': [['t1', 20, 28]] },
+    sync: variant.twoChapters
+      ? { '0-0': [['t1', 3, 10], ['t1', 10.2, 18]], '0-1': [['t1', 20, 23]], '1-0': [['t1', 24, 29]] }
+      : { '0-0': [['t1', 3, 10], ['t1', 10.2, 18]], '0-1': [['t1', 20, 28]] },
   }
+  variant.mutate?.(pkg)
   return [
     { name: 'synthetic.reader.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(pkg)) },
     { name: 'synthetic.wav', mimeType: 'audio/wav', buffer: audio },

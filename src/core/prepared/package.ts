@@ -1,7 +1,7 @@
 // Prepared book (specs/013-prepared-book): the text split into sentences, its Ukrainian translation,
 // the audio tracks and the time of every sentence in them, in one `<name>.reader.json` next to the audio files.
 import type { Book, Chapter, ContentsEntry, SentenceRef } from '../model/book.ts'
-import { paragraphKey } from '../model/book.ts'
+import { isContentsEntry, isTextMark, paragraphKey } from '../model/book.ts'
 import { sha256Hex } from '../util/hash.ts'
 import { sourceLanguage, sourceLanguageName } from '../language.ts'
 
@@ -32,7 +32,8 @@ export interface ReaderPackage {
   edition: string
   language: string
   translationLanguage: string
-  book: Pick<Book, 'title' | 'author' | 'format' | 'chapters'> & { contents?: ContentsEntry[] }
+  /** `author`: an empty line when the package has none (specs/016-polenuk-audit, FR-02). */
+  book: Pick<Book, 'title' | 'format' | 'chapters'> & { author?: string; contents?: ContentsEntry[] }
   /** Paragraph key ("chapter-paragraph") → translation of each of its sentences (M3). */
   translations: Record<string, string[]>
   tracks: PackageTrack[]
@@ -48,7 +49,6 @@ export function editionHash(chapters: Chapter[]): Promise<string> {
 
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
-
 /**
  * Checks everything that can be checked without the audio files. Returns the problems found, empty when valid.
  * `language`: the book language of this app (S9: a Polish package is not imported into English Reader and back).
@@ -57,25 +57,40 @@ export async function validatePackage(value: unknown, language: string = sourceL
   const problems: string[] = []
   const pkg = value as Partial<ReaderPackage> | null
   if (!pkg || typeof pkg !== 'object' || pkg.format !== PACKAGE_FORMAT) return ['Це не файл підготовленої книжки.']
-  if (pkg.version !== PACKAGE_VERSION) return [`Версія файла ${String(pkg.version)} не підтримується.`]
+  if (pkg.version !== PACKAGE_VERSION) {
+    return [isFiniteNumber(pkg.version) && pkg.version > PACKAGE_VERSION
+      ? `Файл книжки версії ${pkg.version} створено новішою програмою; оновіть застосунок.`
+      : `Версія файла ${String(pkg.version)} не підтримується.`]
+  }
   if (pkg.language !== language) {
     return [`Книжку підготовлено для мови «${String(pkg.language)}», а цей застосунок читає книжки ${sourceLanguageName.instrumental} («${language}»).`]
   }
   if (pkg.translationLanguage !== TRANSLATION_LANGUAGE) problems.push(`Переклад у файлі не українською («${String(pkg.translationLanguage)}»).`)
   if (!isString(pkg.packageId) || !pkg.packageId) problems.push('Немає ідентифікатора пакета.')
   const book = pkg.book
-  if (!book || !isString(book.title) || !isString(book.author) || !['epub', 'txt', 'md'].includes(book.format as string)
-    || !Array.isArray(book.chapters) || book.chapters.length === 0) {
-    return [...problems, 'Немає тексту книжки.']
-  }
+  if (!book || typeof book !== 'object') return [...problems, 'Немає тексту книжки.']
+  if (!isString(book.title)) problems.push('У файлі книжки немає назви (поле book.title).')
+  if (book.author !== undefined && !isString(book.author)) problems.push('Автора книжки записано неправильно (поле book.author).')
+  if (!['epub', 'txt', 'md'].includes(book.format as string)) problems.push('Невідомий формат джерела книжки (поле book.format).')
+  if (!Array.isArray(book.chapters) || book.chapters.length === 0) return [...problems, 'Немає тексту книжки.']
+  let badMarks = 0
   for (const [c, chapter] of book.chapters.entries()) {
     if (!chapter || !isString(chapter.title) || !Array.isArray(chapter.paragraphs)) return [...problems, `Розділ ${c + 1} пошкоджено.`]
+    if (chapter.paragraphs.length === 0) return [...problems, `Розділ ${c + 1} не має жодного абзацу.`]
     for (const [p, paragraph] of chapter.paragraphs.entries()) {
       if (!paragraph || !['heading', 'text'].includes(paragraph.kind) || !Array.isArray(paragraph.sentences)
         || paragraph.sentences.length === 0 || !paragraph.sentences.every(isString)) {
         return [...problems, `Абзац ${c + 1}-${p + 1} пошкоджено.`]
       }
+      // Italic and bold, when present: a list of ranges inside the sentences (specs/016-polenuk-audit, FR-03).
+      const marks: unknown = paragraph.marks
+      if (marks !== undefined && !(Array.isArray(marks) && marks.every((mark) => isTextMark(mark, paragraph.sentences)))) badMarks++
     }
+  }
+  if (badMarks) problems.push(`Курсив і жирний записано неправильно в абзацах: ${badMarks} (поле marks).`)
+  const contents: unknown = book.contents
+  if (contents !== undefined && !(Array.isArray(contents) && contents.every((entry) => isContentsEntry(entry, book.chapters!)))) {
+    problems.push('Зміст книжки записано неправильно (поле contents).')
   }
   if (pkg.edition !== await editionHash(book.chapters)) problems.push('Текст не збігається з редакцією, для якої зроблено переклад і час.')
 

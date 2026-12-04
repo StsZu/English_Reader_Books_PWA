@@ -132,6 +132,7 @@ async function readEntries(src: ByteSource, maxJSON: number): Promise<{ entries:
     if (packed === 0xffffffff || size === 0xffffffff || localOffset === 0xffffffff) fail('ZIP64 не підтримується: файл завеликий для цієї версії.')
     if (flags & 0x1) fail('Зашифрований файл книжки не підтримується.')
     if (flags & 0x8) fail('Файл книжки записано з дескрипторами даних; такий формат не підтримується.')
+    if (path.endsWith('/')) fail('Файл перепаковано іншою програмою. Візьміть файл, який створив конвертер.')
     if (!safePath(path)) fail(`Неприпустимий запис у файлі книжки: «${path}».`)
     const entry = { path, method, flags, crc, packed, size, localOffset, dataStart: 0 }
     checkSizes(entry, maxJSON)
@@ -203,7 +204,8 @@ export async function openContainer(src: ByteSource, maxJSON = maxFileSize): Pro
   if (meta.version !== CONTAINER_VERSION) fail(`Версія файла книжки ${String(meta.version)} не підтримується.`)
   if (meta.package !== CONTAINER_PACKAGE) fail('Опис файла книжки вказує інший пакет.')
   const listed = Array.isArray(meta.audio) ? meta.audio as Array<Record<string, unknown>> : fail('В описі файла книжки немає аудіо.')
-  if (listed.length === 0 || listed.length > MAX_CONTAINER_TRACKS) fail('Кількість аудіо у файлі книжки неприпустима.')
+  if (listed.length === 0) fail('У файлі книжки немає аудіо. Книжку без аудіо імпортуйте кнопкою «Імпорт» (EPUB, TXT, MD).')
+  if (listed.length > MAX_CONTAINER_TRACKS) fail(`У файлі книжки забагато аудіо: ${listed.length} (межа — ${MAX_CONTAINER_TRACKS}).`)
   if (entries.length !== listed.length + 3) fail('У файлі книжки є зайві або відсутні записи.')
   // The description, the audio records and (later) the package must name exactly the same files, each once.
   const listedPaths = listed.map((item) => (typeof item?.path === 'string' ? item.path : ''))

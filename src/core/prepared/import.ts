@@ -94,7 +94,7 @@ export async function importPrepared(files: File[], now = new Date(), hooks: Imp
   const book: Book = {
     id: crypto.randomUUID(),
     title: pkg.book.title,
-    author: pkg.book.author,
+    author: pkg.book.author ?? '',
     format: pkg.book.format,
     importedAt: now.toISOString(),
     chapters: pkg.book.chapters,

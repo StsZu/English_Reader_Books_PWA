@@ -1,12 +1,12 @@
 // Port of EnglishReader/Views/ReaderView.swift: layout, scrolling, position, auto-hide and reading-aloud follow.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useEffect, useErrorBoundary, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { effect } from '@preact/signals'
 import { Button, ContentUnavailable, IconButton, NavBar, NoticeBar, ProgressSpinner } from '../components/index.ts'
 import { loadBook, markOpened } from '../../core/storage/library.ts'
 import { settings } from '../../core/storage/settings.ts'
 import { storageErrorText } from '../../core/storage/db.ts'
 import { highlightForms, words as savedWords } from '../../core/saved/saved.ts'
-import { sameParagraph, type Book } from '../../core/model/book.ts'
+import { displayable, sameParagraph, type Book } from '../../core/model/book.ts'
 import { unlockAudio } from '../../core/speech/audio.ts'
 import { aiServicesOpen, openLibrary } from '../../app/router.ts'
 import { sourceLanguage } from '../../core/language.ts'
@@ -32,6 +32,8 @@ export function ReaderScreen({ bookID }: { bookID: string }) {
   /** V-25: the book could not be read from the database. */
   const [failure, setFailure] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  /** V-32: the book could not be shown; the same screen instead of an empty page. */
+  const [shown, resetShown] = useErrorBoundary()
   useEffect(() => {
     let created: ReaderModel | null = null
     let cancelled = false
@@ -43,7 +45,7 @@ export function ReaderScreen({ bookID }: { bookID: string }) {
           return
         }
         void markOpened(book.id).catch(() => {})
-        created = new ReaderModel(book)
+        created = new ReaderModel(displayable(book))
         await created.load()
         if (!cancelled) setModel(created)
       } catch (error) {
@@ -57,12 +59,18 @@ export function ReaderScreen({ bookID }: { bookID: string }) {
       created?.dispose()
     }
   }, [bookID, attempt])
-  if (failure !== null) {
+  if (failure !== null || shown) {
+    const retry = () => {
+      setFailure(null)
+      setModel(null)
+      resetShown()
+      setAttempt((n) => n + 1)
+    }
     return (
       <div class="reader-loading">
         <ContentUnavailable icon="exclamationmark.triangle.fill" title="Не вдалося відкрити книжку"
-          description={<>{failure}<br />Дані не видалено.</>} testID="readerFailure">
-          <Button variant="borderedProminent" testID="readerFailureRetry" onClick={() => { setFailure(null); setAttempt((n) => n + 1) }}>Повторити</Button>
+          description={<>{failure ?? 'Книжку не вдалося показати.'}<br />Дані не видалено.</>} testID="readerFailure">
+          <Button variant="borderedProminent" testID="readerFailureRetry" onClick={retry}>Повторити</Button>
           <Button variant="bordered" testID="readerFailureLibrary" onClick={openLibrary}>Мої книжки</Button>
         </ContentUnavailable>
       </div>
@@ -240,7 +248,7 @@ function Reader({ model }: { model: ReaderModel }) {
   useEffect(() => {
     if (!currentParagraph) return
     if (currentParagraph.chapter !== model.chapter.value) {
-      model.goToChapter(currentParagraph.chapter, currentParagraph.paragraph)
+      model.goToChapter(currentParagraph.chapter, currentParagraph.paragraph, { keepTranslation: !!model.audioSentence.peek() })
     } else if (currentParagraph.paragraph !== model.topParagraph.value && !model.audioSentence.peek()) {
       scrollToParagraph(currentParagraph.paragraph, true)
     }

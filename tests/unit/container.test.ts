@@ -82,6 +82,17 @@ describe('container: refused before anything is imported (≥ 15 cases)', () => 
     list[0] = ['mimetype', 'application/vnd.reader-book+zap', false]          // same length, other type
     await refused(zipArchive(list), /інший тип вмісту/)
   })
+  it('no audio, too much audio, a folder record of another archiver: each says what is wrong (specs/016-polenuk-audit, A-09)', async () => {
+    const list = entries().slice(0, 3)
+    list[1] = ['container.json', meta({ audio: [] }), true]
+    await refused(zipArchive(list), /^У файлі книжки немає аудіо\. Книжку без аудіо імпортуйте кнопкою «Імпорт» \(EPUB, TXT, MD\)\.$/)
+    const many = entries()
+    many[1] = ['container.json', meta({ audio: Array.from({ length: 201 }, (_, i) => ({ path: `audio/${i}.mp3`, size: 1, sha256: tracks[0].sha256 })) }), true]
+    await refused(zipArchive(many), /^У файлі книжки забагато аудіо: 201 \(межа — 200\)\.$/)
+    const folder = entries()
+    folder.splice(3, 0, ['audio/', '', false])
+    await refused(zipArchive(folder), /^Файл перепаковано іншою програмою\. Візьміть файл, який створив конвертер\.$/)
+  })
   it('a newer container version', async () => {
     const list = entries()
     list[1] = ['container.json', meta({ version: 2 }), true]

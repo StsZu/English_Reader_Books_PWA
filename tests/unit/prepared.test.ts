@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { File as NodeFile } from 'node:buffer'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { Chapter } from '../../src/core/model/book.ts'
+import { displayable, type Book, type Chapter } from '../../src/core/model/book.ts'
 import {
   buildSyncIndex, editionHash, PACKAGE_FORMAT, PACKAGE_VERSION, sentenceAt, validatePackage, type ReaderPackage,
 } from '../../src/core/prepared/package.ts'
@@ -19,6 +19,8 @@ import { Sha256, sha256File } from '../../src/core/util/sha256.ts'
 import { alignWords, normalizeWords } from '../../src/core/prepared/align.ts'
 import { settingsPrefix, sourceLanguage } from '../../src/core/language.ts'
 import { preparedText } from '../fixtures/language.ts'
+import { importBook } from '../../src/core/import/importer.ts'
+import { makeFormattedEPUB } from '../fixtures/zip-writer.ts'
 
 const chapters: Chapter[] = [{
   title: preparedText.heading,
@@ -91,6 +93,124 @@ describe('validatePackage', () => {
       'Час речень пошкоджено в абзацах: 1.',
     ])
   })
+
+  // specs/016-polenuk-audit (A-02, A-09): optional fields are checked when present; every refusal names its field.
+  const withMarks = async (marks: unknown) => {
+    const pkg = await makePackage()
+    pkg.book.chapters = [{ ...chapters[0], paragraphs: [chapters[0].paragraphs[0], { ...chapters[0].paragraphs[1], marks: marks as never }] }]
+    return pkg
+  }
+  const withContents = async (contents: unknown) => {
+    const pkg = await makePackage()
+    pkg.book = { ...pkg.book, contents: contents as never }
+    return pkg
+  }
+  const badMarks = ['Курсив і жирний записано неправильно в абзацах: 1 (поле marks).']
+  const badContents = ['Зміст книжки записано неправильно (поле contents).']
+
+  it('accepts valid italic and bold, the book\'s own contents, a source and fields it does not know', async () => {
+    const last = preparedText.sentences[1].length
+    const pkg = await withMarks([{ sentence: 0, start: 0, end: 3, style: 'italic' }, { sentence: 1, start: last - 1, end: last, style: 'bold' }])
+    pkg.book.contents = [{ title: 'Part', level: 0, chapter: 0, paragraph: 0 }, { title: 'Deeper', level: 1, chapter: 0, paragraph: 1 }]
+    Object.assign(pkg, { source: { title: 'Source' }, quiz: [{ question: '?' }], dictionary: { cat: 'кіт' } })
+    expect(await validatePackage(pkg)).toEqual([])
+  })
+
+  it('refuses italic and bold that are not a list of ranges inside the sentences', async () => {
+    const length = preparedText.sentences[0].length
+    for (const marks of [
+      'italic', {}, [null], ['italic'],
+      [{ sentence: 2, start: 0, end: 1, style: 'italic' }], [{ sentence: -1, start: 0, end: 1, style: 'italic' }],
+      [{ sentence: 0.5, start: 0, end: 1, style: 'italic' }], [{ start: 0, end: 1, style: 'italic' }],
+      [{ sentence: 0, start: -1, end: 1, style: 'italic' }], [{ sentence: 0, start: 2, end: 2, style: 'italic' }],
+      [{ sentence: 0, start: 3, end: 2, style: 'italic' }], [{ sentence: 0, start: 0, end: length + 1, style: 'italic' }],
+      [{ sentence: 0, start: 0, end: 1.5, style: 'italic' }], [{ sentence: 0, start: '0', end: 1, style: 'italic' }],
+      [{ sentence: 0, start: 0, end: 1, style: 'em' }], [{ sentence: 0, start: 0, end: 1 }],
+    ]) {
+      expect(await validatePackage(await withMarks(marks)), JSON.stringify(marks)).toEqual(badMarks)
+    }
+    expect(await validatePackage(await withMarks([{ sentence: 0, start: 0, end: length, style: 'bold' }]))).toEqual([])
+    expect(await validatePackage(await withMarks([]))).toEqual([])
+  })
+
+  it('refuses contents that are not a list of titles pointing at paragraphs of the book', async () => {
+    for (const contents of [
+      'x', {}, [null], ['Part'],
+      [{ title: '', level: 0, chapter: 0, paragraph: 0 }], [{ level: 0, chapter: 0, paragraph: 0 }],
+      [{ title: 'Part', level: -1, chapter: 0, paragraph: 0 }], [{ title: 'Part', level: 0.5, chapter: 0, paragraph: 0 }],
+      [{ title: 'Part', chapter: 0, paragraph: 0 }],
+      [{ title: 'Nowhere', level: 0, chapter: 7, paragraph: 0 }], [{ title: 'Nowhere', level: 0, chapter: 0, paragraph: 2 }],
+      [{ title: 'Part', level: 0, chapter: -1, paragraph: 0 }], [{ title: 'Part', level: 0, chapter: 0 }],
+    ]) {
+      expect(await validatePackage(await withContents(contents)), JSON.stringify(contents)).toEqual(badContents)
+    }
+    expect(await validatePackage(await withContents([]))).toEqual([])
+  })
+
+  it('refuses a chapter without paragraphs', async () => {
+    const pkg = await makePackage()
+    pkg.book.chapters = [...chapters, { title: 'Empty', paragraphs: [] }]
+    expect(await validatePackage(pkg)).toEqual(['Розділ 2 не має жодного абзацу.'])
+  })
+
+  it('accepts what the app itself makes of an EPUB with italic, bold and contents', async () => {
+    const book = await importBook(makeFormattedEPUB(), 'epub', 'f')
+    expect(book.contents?.length).toBeGreaterThan(0)
+    expect(book.chapters.some((c) => c.paragraphs.some((p) => p.marks?.length))).toBe(true)
+    const pkg: ReaderPackage = {
+      ...await makePackage(), edition: await editionHash(book.chapters),
+      book: { title: book.title, author: book.author, format: 'epub', chapters: book.chapters, contents: book.contents },
+      translations: Object.fromEntries(book.chapters.flatMap((c, i) => c.paragraphs.map((p, j) => [`${i}-${j}`, p.sentences.map(() => 'Переклад.')]))),
+      sync: {},
+    }
+    expect(await validatePackage(pkg)).toEqual([])
+  })
+
+  it('says what to do about a newer version and names the field of a book without a title, with a wrong author or format', async () => {
+    expect(await validatePackage({ ...await makePackage(), version: 2 })).toEqual(['Файл книжки версії 2 створено новішою програмою; оновіть застосунок.'])
+    expect(await validatePackage({ ...await makePackage(), version: 0 })).toEqual(['Версія файла 0 не підтримується.'])
+    expect(await validatePackage({ ...await makePackage(), version: '2' })).toEqual(['Версія файла 2 не підтримується.'])
+    const pkg = await makePackage()
+    const book = (over: Record<string, unknown>) => ({ ...pkg, book: { ...pkg.book, ...over } })
+    expect(await validatePackage(book({ title: undefined }))).toEqual(['У файлі книжки немає назви (поле book.title).'])
+    expect(await validatePackage(book({ author: 7 }))).toEqual(['Автора книжки записано неправильно (поле book.author).'])
+    expect(await validatePackage(book({ format: 'pdf' }))).toEqual(['Невідомий формат джерела книжки (поле book.format).'])
+    expect(await validatePackage(book({ chapters: [] }))).toEqual(['Немає тексту книжки.'])
+    expect(await validatePackage({ ...pkg, book: undefined })).toEqual(['Немає тексту книжки.'])
+    expect(await validatePackage(book({ author: undefined }))).toEqual([])
+  })
+})
+
+describe('displayable (specs/016-polenuk-audit, K-05)', () => {
+  const book = (over: Partial<Book> = {}, marks?: unknown): Book => ({
+    id: 'B', title: 'Test', author: '', format: 'txt', importedAt: '2026-12-04T00:00:00.000Z',
+    chapters: [{ ...chapters[0], paragraphs: [chapters[0].paragraphs[0], { ...chapters[0].paragraphs[1], ...(marks === undefined ? {} : { marks: marks as never }) }] }],
+    ...over,
+  })
+
+  it('returns a book with nothing wrong as it is', () => {
+    const plain = book()
+    expect(displayable(plain)).toBe(plain)
+    const styled = book({ contents: [{ title: 'Part', level: 0, chapter: 0, paragraph: 1 }] }, [{ sentence: 0, start: 0, end: 3, style: 'italic' }])
+    expect(displayable(styled)).toBe(styled)
+  })
+
+  it('leaves out italic and bold that are not a list, and single ranges written wrongly; the stored book is untouched', () => {
+    const broken = book({}, 'italic')
+    const copy = JSON.stringify(broken)
+    expect(displayable(broken).chapters[0].paragraphs[1]).toEqual(chapters[0].paragraphs[1])
+    expect(JSON.stringify(broken)).toBe(copy)
+    const mixed = book({}, [{ sentence: 0, start: 0, end: 3, style: 'italic' }, { sentence: 9, start: 0, end: 3, style: 'italic' }, null])
+    expect(displayable(mixed).chapters[0].paragraphs[1].marks).toEqual([{ sentence: 0, start: 0, end: 3, style: 'italic' }])
+    expect(displayable(mixed).chapters[0].paragraphs[0]).toBe(mixed.chapters[0].paragraphs[0])
+  })
+
+  it('leaves out contents that are not a list and entries pointing nowhere', () => {
+    expect('contents' in displayable(book({ contents: 'x' as never }))).toBe(false)
+    const entries = [{ title: 'Part', level: 0, chapter: 0, paragraph: 1 }, { title: 'Nowhere', level: 0, chapter: 7, paragraph: 0 }]
+    expect(displayable(book({ contents: entries })).contents).toEqual([entries[0]])
+    expect('contents' in displayable(book({ contents: [entries[1]] }))).toBe(false)
+  })
 })
 
 describe('sentenceAt', () => {
@@ -137,6 +257,23 @@ describe('importPrepared', () => {
     expect(tracks.map((t) => t.name)).toEqual(['01.mp3'])
     // Time refers to the stored track, not to the id inside the package (M5).
     expect((await loadSync(id))?.['0-1']).toEqual([[tracks[0].id, 2, 4], [tracks[0].id, 4.2, 6]])
+  })
+
+  it('a package without an author gives a book with an empty one (specs/016-polenuk-audit, FR-02)', async () => {
+    const pkg = await makePackage()
+    delete pkg.book.author
+    const result = await importPrepared([await packageFile(pkg), file('01.mp3', audio)])
+    expect((await loadBook(result.summary.id))?.author).toBe('')
+  })
+
+  it('refuses italic, bold or contents written wrongly, before anything is stored (specs/016-polenuk-audit, A-02)', async () => {
+    const marks = await makePackage()
+    marks.book.chapters = [{ ...chapters[0], paragraphs: [chapters[0].paragraphs[0], { ...chapters[0].paragraphs[1], marks: 'italic' as never }] }]
+    await expect(importPrepared([await packageFile(marks), file('01.mp3', audio)])).rejects.toThrow('Курсив і жирний записано неправильно в абзацах: 1 (поле marks).')
+    const contents = await makePackage()
+    contents.book.contents = [{ title: 'Nowhere', level: 0, chapter: 7, paragraph: 0 }]
+    await expect(importPrepared([await packageFile(contents), file('01.mp3', audio)])).rejects.toThrow('Зміст книжки записано неправильно (поле contents).')
+    expect(books.value).toEqual([])
   })
 
   it('refuses other audio and leaves the library as it was', async () => {

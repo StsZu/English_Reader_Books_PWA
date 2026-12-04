@@ -302,9 +302,13 @@ export class ReaderModel {
     })
   }
 
-  goToChapter(index: number, paragraph = 0) {
+  /**
+   * `keepTranslation`: the chapter changes after the audiobook, whose heard sentence is already selected — its
+   * translation stays on screen (specs/016-polenuk-audit, A-01).
+   */
+  goToChapter(index: number, paragraph = 0, options: { keepTranslation?: boolean } = {}) {
     if (index < 0 || index >= this.book.chapters.length) return
-    this.hideParallelTranslation()
+    if (!options.keepTranslation) this.hideParallelTranslation()
     batch(() => {
       this.topParagraph.value = paragraph
       this.chapter.value = index

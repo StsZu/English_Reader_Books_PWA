@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { brokenEPUB, drmEPUB, garbageEPUB, partialEPUB, pdfFile, plainText, storedEPUB, type FilePayload } from '../fixtures/e2e/books.ts'
 import { demoBook } from '../fixtures/language.ts'
+import { polenuk } from '../fixtures/e2e/prepared-book.ts'
 import { databaseName } from '../../src/core/language.ts'
 
 test.beforeEach(async ({ page }) => {
@@ -76,6 +77,18 @@ test('непридатні файли дають зрозумілі повідо
   await expectImportError(page, garbageEPUB(), 'Файл EPUB пошкоджений або має нестандартну структуру (не ZIP-архів).')
   await expectImportError(page, pdfFile(), 'Формат «.pdf» не підтримується. Підтримуються EPUB (без DRM), TXT і MD.')
   await expect(page.locator('[data-testid^="book-"]')).toHaveCount(1)
+})
+
+test('файл .polenuk, вибраний кнопкою «Імпорт», імпортується як книжка з перекладом і аудіо; .zip — відмова, як раніше (016, V-31)', async ({ page }) => {
+  await page.goto('./?reset')
+  const file = await polenuk()
+  await expectImportError(page, { ...file, name: 'synthetic.zip' }, 'Формат «.zip» не підтримується. Підтримуються EPUB (без DRM), TXT і MD.')
+  await expect(page.locator('[data-testid^="book-"]')).toHaveCount(1)
+  await importFile(page, { ...file, name: 'Synthetic.POLENUK' })
+  await expect(page.getByTestId('readerScroll')).toBeVisible()
+  await expect(page.getByTestId('audioBar')).toBeVisible()
+  await page.getByTestId('backButton').click()
+  await expect(page.locator('[data-testid^="book-"]')).toHaveCount(2)
 })
 
 test('видалення книжки через контекстне меню', async ({ page }) => {

@@ -50,6 +50,11 @@ export function LibraryScreen() {
     if (!file) return
     setImporting(true)
     try {
+      // V-31: a `.polenuk` chosen here is the prepared book, as with «Книжка з перекладом і аудіо».
+      if (/\.polenuk$/i.test(file.name)) {
+        openBook((await importPreparedSelection([file])).summary.id)
+        return
+      }
       const unreadable: string[] = []
       const left: SkippedContent = { images: 0, notes: 0, pages: 0 }
       const summary = await addBook(await importFile(file, unreadable, left))
